@@ -7,17 +7,28 @@ imported directly by any future API layer without modification.
 ## Install
 
 ```bash
-git clone <repo>
-cd afk-practice
+git clone https://github.com/BaydenK-CPU/subnet-calc.git
+cd subnet-calc
 python3 -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt       # rich (table output)
+pip install -r requirements.txt       # rich + streamlit
 pip install -r requirements-dev.txt   # pytest (tests only)
 ```
 
 No internet connection needed after clone. `rich` is optional — the tool
 falls back to plain aligned text if it is unavailable. `pytest` is only
 needed to run the test suite.
+
+## Run the web app
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Opens at `http://localhost:8501`. Tabs: **Info**, **VLSM**, **Split**,
+**Summarize**, **Check Overlap**, **Quiz** — each with an Explain toggle
+that shows the CCNA binary walkthrough.
 
 ## Usage
 
@@ -133,10 +144,11 @@ octet-boundary prefixes /8/16/24), and all five quiz answer format variants.
 ```
 subnet_core.py           Pure subnetting functions — no I/O
 subnet.py                CLI wrapper (argparse + rich)
+app.py                   Streamlit web UI (6 tabs, Explain toggles)
 tests/
   __init__.py
   test_subnet_core.py    pytest suite (103 tests)
-requirements.txt         rich
+requirements.txt         rich, streamlit
 requirements-dev.txt     pytest
 .afk/plans/
   python-subnetting-tool.md   Full design plan and decisions
