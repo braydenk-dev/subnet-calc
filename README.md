@@ -150,8 +150,6 @@ tests/
   test_subnet_core.py    pytest suite (103 tests)
 requirements.txt         rich, streamlit
 requirements-dev.txt     pytest
-.afk/plans/
-  python-subnetting-tool.md   Full design plan and decisions
 README.md                This file
 ```
 
