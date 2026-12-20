@@ -521,3 +521,388 @@ class TestQuizAnswerNormalization:
                 f"Expected: {q['answer']!r}\n"
                 f"Variants: {q['answer_variants']}"
             )
+
+
+# ===========================================================================
+# IPv4 special-range classification — RFC 6890 / IANA
+# ===========================================================================
+
+
+class TestIPv4SpecialRanges:
+
+    @pytest.mark.parametrize("address,fragment", [
+        ("127.0.0.1",         "Loopback"),
+        ("127.255.255.255",   "Loopback"),
+        ("169.254.1.1",       "Link-Local"),
+        ("169.254.254.254",   "Link-Local"),
+        ("100.64.0.1",        "CGNAT"),
+        ("100.127.255.255",   "CGNAT"),
+        ("10.0.0.1",          "Private"),
+        ("10.255.255.255",    "Private"),
+        ("172.16.0.1",        "Private"),
+        ("172.31.255.255",    "Private"),
+        ("192.168.0.1",       "Private"),
+        ("192.168.255.255",   "Private"),
+        ("192.0.2.1",         "Documentation"),
+        ("198.51.100.1",      "Documentation"),
+        ("203.0.113.1",       "Documentation"),
+        ("224.0.0.1",         "Multicast"),
+        ("239.255.255.255",   "Multicast"),
+        ("240.0.0.1",         "Reserved"),
+        ("255.255.255.255",   "Broadcast"),
+        ("8.8.8.8",           "Public"),
+        ("1.1.1.1",           "Public"),
+    ])
+    def test_special_range_label(self, address: str, fragment: str) -> None:
+        info = core.subnet_info(f"{address}/32")
+        assert fragment.lower() in info["special_range"].lower(), (
+            f"{address}: expected {fragment!r} in {info['special_range']!r}"
+        )
+
+    def test_special_range_key_present_for_all_ipv4(self) -> None:
+        assert "special_range" in core.subnet_info("10.0.0.0/8")
+
+    def test_special_range_na_for_ipv6(self) -> None:
+        info = core.subnet_info("2001:db8::/32")
+        assert info["special_range"] == "N/A"
+
+
+# ===========================================================================
+# ipv6_info
+# ===========================================================================
+
+
+class TestIPv6Info:
+
+    def test_global_unicast_fields(self) -> None:
+        r = core.ipv6_info("2001:db8:abcd:12::/64")
+        assert r["prefix_length"] == 64
+        assert r["network_address"] == "2001:db8:abcd:12::"
+        assert r["total_addresses"] == 2 ** 64
+        assert r["num_slash64s"] == 1
+        assert r["ipaddress_verified"] is True
+
+    def test_documentation_type(self) -> None:
+        r = core.ipv6_info("2001:db8::/32")
+        assert "documentation" in r["address_type"].lower()
+
+    def test_link_local_type(self) -> None:
+        assert "link-local" in core.ipv6_info("fe80::/10")["address_type"].lower()
+
+    def test_ula_type(self) -> None:
+        t = core.ipv6_info("fd12:3456:789a::/48")["address_type"].lower()
+        assert "unique local" in t or "ula" in t
+
+    def test_multicast_type(self) -> None:
+        assert "multicast" in core.ipv6_info("ff02::/16")["address_type"].lower()
+
+    def test_loopback_type(self) -> None:
+        assert "loopback" in core.ipv6_info("::1/128")["address_type"].lower()
+
+    def test_unspecified_type(self) -> None:
+        assert "unspecified" in core.ipv6_info("::/128")["address_type"].lower()
+
+    def test_ipv4_mapped_type(self) -> None:
+        assert "ipv4" in core.ipv6_info("::ffff:0:0/96")["address_type"].lower()
+
+    def test_expanded_form_length(self) -> None:
+        r = core.ipv6_info("2001:db8::/32")
+        assert len(r["network_address_expanded"]) == 39   # 32 hex + 7 colons
+
+    def test_slash48_gives_65536_slash64s(self) -> None:
+        assert core.ipv6_info("2001:db8::/48")["num_slash64s"] == 65536
+
+    def test_slash128_gives_zero_slash64s(self) -> None:
+        assert core.ipv6_info("::1/128")["num_slash64s"] == 0
+
+    def test_total_matches_stdlib(self) -> None:
+        import ipaddress as _ip
+        assert (
+            core.ipv6_info("2001:db8::/32")["total_addresses"]
+            == _ip.ip_network("2001:db8::/32").num_addresses
+        )
+
+    def test_raises_on_ipv4(self) -> None:
+        with pytest.raises(ValueError):
+            core.ipv6_info("10.0.0.0/8")
+
+
+# ===========================================================================
+# ipv6_eui64
+# ===========================================================================
+
+
+class TestIPv6EUI64:
+
+    def test_known_mac_eui64_bytes(self) -> None:
+        r = core.ipv6_eui64("2001:db8:1:1::/64", "00:1A:2B:3C:4D:5E")
+        assert r["eui64_bytes"] == "02:1a:2b:ff:fe:3c:4d:5e"
+
+    def test_known_mac_interface_id(self) -> None:
+        r = core.ipv6_eui64("2001:db8:1:1::/64", "00:1A:2B:3C:4D:5E")
+        assert r["interface_id"] == "021a:2bff:fe3c:4d5e"
+
+    def test_address_inside_network(self) -> None:
+        import ipaddress as _ip
+        r = core.ipv6_eui64("2001:db8:1:1::/64", "00:1A:2B:3C:4D:5E")
+        assert _ip.IPv6Address(r["address"]) in _ip.IPv6Network("2001:db8:1:1::/64")
+
+    def test_dash_separator_accepted(self) -> None:
+        r1 = core.ipv6_eui64("2001:db8::/64", "00:1A:2B:3C:4D:5E")
+        r2 = core.ipv6_eui64("2001:db8::/64", "00-1A-2B-3C-4D-5E")
+        assert r1["address"] == r2["address"]
+
+    def test_no_separator_accepted(self) -> None:
+        r1 = core.ipv6_eui64("2001:db8::/64", "00:1A:2B:3C:4D:5E")
+        r2 = core.ipv6_eui64("2001:db8::/64", "001A2B3C4D5E")
+        assert r1["address"] == r2["address"]
+
+    def test_ul_bit_flip_zero_to_two(self) -> None:
+        r = core.ipv6_eui64("2001:db8::/64", "00:00:00:00:00:00")
+        assert r["eui64_bytes"].startswith("02:")
+
+    def test_ul_bit_flip_two_to_zero(self) -> None:
+        r = core.ipv6_eui64("2001:db8::/64", "02:00:00:00:00:00")
+        assert r["eui64_bytes"].startswith("00:")
+
+    def test_fffe_inserted(self) -> None:
+        r = core.ipv6_eui64("2001:db8::/64", "00:1A:2B:3C:4D:5E")
+        assert "ff:fe" in r["eui64_bytes"]
+
+    def test_steps_non_empty(self) -> None:
+        r = core.ipv6_eui64("2001:db8::/64", "00:1A:2B:3C:4D:5E")
+        assert len(r["steps"]) > 0
+
+    def test_non_64_raises(self) -> None:
+        with pytest.raises(ValueError, match="/64"):
+            core.ipv6_eui64("2001:db8::/48", "00:1A:2B:3C:4D:5E")
+
+    def test_invalid_mac_raises(self) -> None:
+        with pytest.raises(ValueError):
+            core.ipv6_eui64("2001:db8::/64", "not-a-mac")
+
+    def test_verified_flag(self) -> None:
+        assert core.ipv6_eui64("2001:db8::/64", "00:1A:2B:3C:4D:5E")["ipaddress_verified"] is True
+
+
+# ===========================================================================
+# ipv6_split
+# ===========================================================================
+
+
+class TestIPv6Split:
+
+    def test_slash48_to_slash64_total(self) -> None:
+        assert core.ipv6_split("2001:db8:abcd::/48", 64)["total_subnets"] == 65536
+
+    def test_default_shows_10(self) -> None:
+        r = core.ipv6_split("2001:db8::/32", 64)
+        assert r["shown"] == 10
+        assert len(r["subnets"]) == 10
+
+    def test_show_n_respected(self) -> None:
+        r = core.ipv6_split("2001:db8::/32", 64, show_n=5)
+        assert r["shown"] == 5
+        assert len(r["subnets"]) == 5
+
+    def test_first_subnet_is_base(self) -> None:
+        r = core.ipv6_split("2001:db8::/48", 64)
+        assert r["subnets"][0] == "2001:db8::/64"
+
+    def test_subnets_are_valid_cidr(self) -> None:
+        import ipaddress as _ip
+        for s in core.ipv6_split("2001:db8::/48", 64)["subnets"]:
+            _ip.IPv6Network(s)  # must not raise
+
+    def test_small_network_shows_all(self) -> None:
+        # /126 → /128: exactly 4 subnets
+        r = core.ipv6_split("2001:db8::/126", 128, show_n=100)
+        assert r["total_subnets"] == 4
+        assert r["shown"] == 4
+
+    def test_prefix_not_larger_raises(self) -> None:
+        with pytest.raises(ValueError):
+            core.ipv6_split("2001:db8::/64", 48)
+
+    def test_equal_prefix_raises(self) -> None:
+        with pytest.raises(ValueError):
+            core.ipv6_split("2001:db8::/64", 64)
+
+    def test_note_absent_when_all_shown(self) -> None:
+        r = core.ipv6_split("2001:db8::/126", 128, show_n=100)
+        assert r["note"] is None
+
+    def test_note_present_when_truncated(self) -> None:
+        r = core.ipv6_split("2001:db8::/32", 64, show_n=5)
+        assert r["note"] is not None
+
+
+# ===========================================================================
+# ipv6_plan
+# ===========================================================================
+
+
+class TestIPv6Plan:
+
+    def test_basic_structure(self) -> None:
+        r = core.ipv6_plan("2001:db8:abcd::/48", 4, 20)
+        assert len(r["sites"]) == 4
+        assert all(len(s["vlans"]) == 20 for s in r["sites"])
+
+    def test_site_prefix_nibble_aligned(self) -> None:
+        assert core.ipv6_plan("2001:db8::/48", 4, 4)["site_prefix"] % 4 == 0
+
+    def test_vlan_prefix_nibble_aligned(self) -> None:
+        assert core.ipv6_plan("2001:db8::/48", 4, 20)["vlan_prefix"] % 4 == 0
+
+    def test_host_prefix_is_64(self) -> None:
+        assert core.ipv6_plan("2001:db8::/48", 4, 20)["host_prefix"] == 64
+
+    def test_p2p_prefix_is_127(self) -> None:
+        assert core.ipv6_plan("2001:db8::/48", 4, 20)["p2p_prefix"] == 127
+
+    def test_site_networks_valid(self) -> None:
+        import ipaddress as _ip
+        r = core.ipv6_plan("2001:db8::/48", 4, 20)
+        for s in r["sites"]:
+            net = _ip.IPv6Network(s["network"])
+            assert net.prefixlen == r["site_prefix"]
+
+    def test_vlans_contained_in_site(self) -> None:
+        import ipaddress as _ip
+        r = core.ipv6_plan("2001:db8::/48", 2, 4)
+        for site in r["sites"]:
+            site_net = _ip.IPv6Network(site["network"])
+            for vlan in site["vlans"]:
+                assert _ip.IPv6Network(vlan["network"]).subnet_of(site_net)
+
+    def test_sites_no_overlap(self) -> None:
+        import ipaddress as _ip
+        r = core.ipv6_plan("2001:db8::/48", 4, 4)
+        nets = [_ip.IPv6Network(s["network"]) for s in r["sites"]]
+        for i in range(len(nets)):
+            for j in range(i + 1, len(nets)):
+                assert not nets[i].overlaps(nets[j])
+
+    def test_verified_flag(self) -> None:
+        assert core.ipv6_plan("2001:db8::/48", 2, 2)["ipaddress_verified"] is True
+
+    def test_overflow_raises(self) -> None:
+        # Trying to fit too many sites+vlans within a /60 (only 4 bits left)
+        with pytest.raises(ValueError):
+            core.ipv6_plan("2001:db8::/60", 4, 4)
+
+
+# ===========================================================================
+# ipv6_ula
+# ===========================================================================
+
+
+class TestIPv6ULA:
+
+    def test_starts_with_fd(self) -> None:
+        import ipaddress as _ip
+        r = core.ipv6_ula()
+        addr = _ip.IPv6Address(r["network"].split("/")[0])
+        assert int(addr) >> 120 == 0xFD
+
+    def test_prefix_is_48(self) -> None:
+        r = core.ipv6_ula()
+        assert r["prefix_length"] == 48
+        assert "/48" in r["network"]
+
+    def test_in_ula_range(self) -> None:
+        import ipaddress as _ip
+        r = core.ipv6_ula()
+        net = _ip.IPv6Network(r["network"])
+        assert net.subnet_of(_ip.IPv6Network("fc00::/7"))
+
+    def test_randomness(self) -> None:
+        # Probability of collision is 1 / 2^40 — negligible
+        assert core.ipv6_ula()["network"] != core.ipv6_ula()["network"]
+
+    def test_global_id_formatted(self) -> None:
+        r = core.ipv6_ula()
+        # "xx:xx:xx:xx:xx" — 5 colon-separated byte pairs
+        parts = r["global_id"].split(":")
+        assert len(parts) == 5
+        assert all(len(p) == 2 for p in parts)
+
+
+# ===========================================================================
+# ptr_record
+# ===========================================================================
+
+
+class TestPTRRecord:
+
+    def test_ipv4_known(self) -> None:
+        assert core.ptr_record("192.0.2.1")["ptr"] == "1.2.0.192.in-addr.arpa"
+
+    def test_ipv4_loopback(self) -> None:
+        assert core.ptr_record("127.0.0.1")["ptr"] == "1.0.0.127.in-addr.arpa"
+
+    def test_ipv6_loopback(self) -> None:
+        expected = (
+            "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0"
+            ".0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa"
+        )
+        assert core.ptr_record("::1")["ptr"] == expected
+
+    def test_ipv4_zone(self) -> None:
+        assert core.ptr_record("1.2.3.4")["zone"] == "in-addr.arpa"
+
+    def test_ipv6_zone(self) -> None:
+        assert core.ptr_record("2001:db8::1")["zone"] == "ip6.arpa"
+
+    def test_ipv4_matches_stdlib(self) -> None:
+        import ipaddress as _ip
+        addr = "198.51.100.42"
+        assert core.ptr_record(addr)["ptr"] == _ip.IPv4Address(addr).reverse_pointer
+
+    def test_ipv6_matches_stdlib(self) -> None:
+        import ipaddress as _ip
+        addr = "2001:db8:abcd:12::1"
+        assert core.ptr_record(addr)["ptr"] == _ip.IPv6Address(addr).reverse_pointer
+
+    def test_invalid_raises(self) -> None:
+        with pytest.raises(ValueError):
+            core.ptr_record("not-an-ip")
+
+    def test_verified_flag(self) -> None:
+        assert core.ptr_record("8.8.8.8")["ipaddress_verified"] is True
+
+
+# ===========================================================================
+# explain_ipv6
+# ===========================================================================
+
+
+class TestExplainIPv6:
+
+    def test_returns_list_of_strings(self) -> None:
+        lines = core.explain_ipv6("2001:db8::/32")
+        assert isinstance(lines, list)
+        assert all(isinstance(l, str) for l in lines)
+
+    def test_contains_expanded_form(self) -> None:
+        joined = "\n".join(core.explain_ipv6("2001:db8::/32"))
+        assert "2001:0db8:" in joined
+
+    def test_contains_prefix_length(self) -> None:
+        assert "/32" in "\n".join(core.explain_ipv6("2001:db8::/32"))
+
+    def test_contains_last_address(self) -> None:
+        import ipaddress as _ip
+        last = str(_ip.ip_network("2001:db8::/32").broadcast_address)
+        assert last in "\n".join(core.explain_ipv6("2001:db8::/32"))
+
+    def test_ipv4_input_returns_note(self) -> None:
+        lines = core.explain_ipv6("192.168.1.0/24")
+        assert len(lines) == 1
+        assert "ipv6" in lines[0].lower()
+
+    def test_non_nibble_prefix_handled(self) -> None:
+        # /33 is not on a nibble boundary — should not raise
+        lines = core.explain_ipv6("2001:db8::/33")
+        assert len(lines) > 1
