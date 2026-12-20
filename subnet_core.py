@@ -17,6 +17,7 @@ import ipaddress
 import math
 import random
 import re
+import secrets
 
 # ---------------------------------------------------------------------------
 # Private helpers
@@ -58,6 +59,58 @@ def _address_class(ip: ipaddress.IPv4Address) -> str:
     if first < 240:
         return "D"
     return "E"
+
+
+# ---------------------------------------------------------------------------
+# RFC 6890 / IANA special-range tables
+# ---------------------------------------------------------------------------
+
+# Most-specific ranges first — first match wins.
+_IPV4_SPECIAL_RANGES: list[tuple[ipaddress.IPv4Network, str]] = [
+    (ipaddress.IPv4Network("255.255.255.255/32"), "Limited Broadcast"),
+    (ipaddress.IPv4Network("127.0.0.0/8"),        "Loopback (RFC 1122)"),
+    (ipaddress.IPv4Network("169.254.0.0/16"),      "Link-Local (RFC 3927)"),
+    (ipaddress.IPv4Network("100.64.0.0/10"),       "CGNAT / Shared Address Space (RFC 6598)"),
+    (ipaddress.IPv4Network("192.0.2.0/24"),        "Documentation TEST-NET-1 (RFC 5737)"),
+    (ipaddress.IPv4Network("198.51.100.0/24"),     "Documentation TEST-NET-2 (RFC 5737)"),
+    (ipaddress.IPv4Network("203.0.113.0/24"),      "Documentation TEST-NET-3 (RFC 5737)"),
+    (ipaddress.IPv4Network("192.0.0.0/24"),        "IETF Protocol Assignments (RFC 6890)"),
+    (ipaddress.IPv4Network("192.88.99.0/24"),      "Reserved — was 6to4 Relay Anycast (RFC 7526)"),
+    (ipaddress.IPv4Network("198.18.0.0/15"),       "Benchmarking (RFC 2544)"),
+    (ipaddress.IPv4Network("10.0.0.0/8"),          "Private (RFC 1918)"),
+    (ipaddress.IPv4Network("172.16.0.0/12"),       "Private (RFC 1918)"),
+    (ipaddress.IPv4Network("192.168.0.0/16"),      "Private (RFC 1918)"),
+    (ipaddress.IPv4Network("224.0.0.0/4"),         "Multicast (RFC 1112)"),
+    (ipaddress.IPv4Network("240.0.0.0/4"),         "Reserved / Class E"),
+    (ipaddress.IPv4Network("0.0.0.0/8"),           "This Network (RFC 1122)"),
+]
+
+_IPV6_TYPE_RANGES: list[tuple[ipaddress.IPv6Network, str]] = [
+    (ipaddress.IPv6Network("::1/128"),          "Loopback"),
+    (ipaddress.IPv6Network("::/128"),           "Unspecified"),
+    (ipaddress.IPv6Network("::ffff:0:0/96"),    "IPv4-Mapped (RFC 4291)"),
+    (ipaddress.IPv6Network("2001:db8::/32"),    "Documentation (2001:db8::/32, RFC 3849)"),
+    (ipaddress.IPv6Network("ff00::/8"),         "Multicast (RFC 4291)"),
+    (ipaddress.IPv6Network("fe80::/10"),        "Link-Local (RFC 4291)"),
+    (ipaddress.IPv6Network("fc00::/7"),         "Unique Local — ULA (RFC 4193)"),
+    (ipaddress.IPv6Network("2000::/3"),         "Global Unicast (RFC 4291)"),
+]
+
+
+def _classify_ipv4_range(ip: ipaddress.IPv4Address) -> str:
+    """Return RFC 6890 / IANA special-range label for *ip*, or ``'Public'``."""
+    for net, label in _IPV4_SPECIAL_RANGES:
+        if ip in net:
+            return label
+    return "Public"
+
+
+def _classify_ipv6_type(addr: ipaddress.IPv6Address) -> str:
+    """Return address-type label for an IPv6 address."""
+    for net, label in _IPV6_TYPE_RANGES:
+        if addr in net:
+            return label
+    return "Reserved"
 
 
 # ---------------------------------------------------------------------------
@@ -105,6 +158,8 @@ def subnet_info(cidr: str) -> dict:
             "block_size": "N/A",
             "is_private": net.is_private,
             "address_class": "N/A",
+            "address_type": _classify_ipv6_type(net.network_address),
+            "special_range": "N/A",
             "ipaddress_verified": True,
         }
 
@@ -160,6 +215,8 @@ def subnet_info(cidr: str) -> dict:
         "block_size": block_size,
         "is_private": net.is_private,
         "address_class": _address_class(net.network_address),
+        "special_range": _classify_ipv4_range(net.network_address),
+        "address_type": "N/A",
         "ipaddress_verified": verified,
     }
 
@@ -556,6 +613,403 @@ def check_networks(net1_cidr: str, net2_cidr: str) -> dict:
         else f"{n1} and {n2} do not overlap."
     )
     return {"relation": "disjoint", "detail": detail}
+
+
+# ---------------------------------------------------------------------------
+# IPv6 functions
+# ---------------------------------------------------------------------------
+
+
+def ipv6_info(cidr: str) -> dict:
+    """
+    Return rich info for an IPv6 network.
+
+    Keys
+    ----
+    version, cidr_compressed, cidr_expanded, network_address,
+    network_address_expanded, last_address, last_address_expanded,
+    total_addresses, prefix_length, num_slash64s, address_type,
+    is_private, ipaddress_verified
+    """
+    net = _parse_network(cidr)
+    if net.version != 6:
+        raise ValueError(f"Expected an IPv6 network, got IPv4: {cidr!r}")
+
+    pfx = net.prefixlen
+    net_addr = net.network_address
+    last_addr = net.broadcast_address
+
+    num_slash64s = 2 ** (64 - pfx) if pfx <= 64 else 0
+
+    return {
+        "version": 6,
+        "cidr_compressed": f"{net_addr}/{pfx}",
+        "cidr_expanded": f"{net_addr.exploded}/{pfx}",
+        "network_address": str(net_addr),
+        "network_address_expanded": net_addr.exploded,
+        "last_address": str(last_addr),
+        "last_address_expanded": last_addr.exploded,
+        "total_addresses": net.num_addresses,
+        "prefix_length": pfx,
+        "num_slash64s": num_slash64s,
+        "address_type": _classify_ipv6_type(net_addr),
+        "is_private": net.is_private,
+        "ipaddress_verified": True,
+    }
+
+
+def ipv6_eui64(network_cidr: str, mac: str) -> dict:
+    """
+    Generate an EUI-64-derived IPv6 interface address from a MAC address.
+
+    *network_cidr* must be a /64.  *mac* accepts ``XX:XX:XX:XX:XX:XX``,
+    ``XX-XX-XX-XX-XX-XX``, or ``XXXXXXXXXXXX`` formats.
+
+    Steps per RFC 4291 §2.5.1:
+      1. Split 48-bit MAC into OUI (3 bytes) and device-id (3 bytes).
+      2. Insert ``FF:FE`` between them → 64-bit EUI-64.
+      3. Flip the U/L bit (bit 6 from LSB of byte 0, i.e. XOR 0x02).
+      4. Combine with the /64 network prefix.
+    """
+    net = _parse_network(network_cidr)
+    if net.version != 6:
+        raise ValueError("network_cidr must be an IPv6 network.")
+    if net.prefixlen != 64:
+        raise ValueError(
+            f"network_cidr must be a /64 (got /{net.prefixlen})."
+        )
+
+    # Normalise MAC — strip separators
+    mac_clean = re.sub(r"[:\-\. ]", "", mac.strip()).lower()
+    if len(mac_clean) != 12 or not all(c in "0123456789abcdef" for c in mac_clean):
+        raise ValueError(f"Invalid MAC address: {mac!r}")
+
+    mac_bytes = bytes.fromhex(mac_clean)
+    oui = mac_bytes[:3]
+    dev = mac_bytes[3:]
+
+    # Insert FF:FE
+    eui64_raw = bytes([oui[0], oui[1], oui[2], 0xFF, 0xFE, dev[0], dev[1], dev[2]])
+
+    # Flip U/L bit
+    modified = bytearray(eui64_raw)
+    modified[0] ^= 0x02
+    eui64_bytes = bytes(modified)
+
+    # Interface identifier — four 2-byte groups
+    iid_groups = [eui64_bytes[i : i + 2].hex() for i in range(0, 8, 2)]
+    interface_id = ":".join(iid_groups)
+
+    # Combine with network prefix
+    iid_int = int.from_bytes(eui64_bytes, "big")
+    full_int = int(net.network_address) | iid_int
+    full_addr = ipaddress.IPv6Address(full_int)
+
+    # Verify: address must lie within the /64
+    assert full_addr in net, "EUI-64 address outside the declared /64 — logic error"
+
+    def _fmt(b: bytes) -> str:
+        return ":".join(f"{x:02x}" for x in b)
+
+    steps = [
+        f"Step 1 — Original MAC: {_fmt(mac_bytes)}",
+        f"         OUI (bytes 0-2)      : {_fmt(oui)}",
+        f"         Device ID (bytes 3-5): {_fmt(dev)}",
+        "",
+        "Step 2 — Insert FF:FE between OUI and device ID:",
+        f"         {_fmt(oui)} | ff:fe | {_fmt(dev)}",
+        f"         → {_fmt(eui64_raw)}",
+        "",
+        "Step 3 — Flip 7th bit (U/L bit, bit 1 from LSB of byte 0):",
+        f"         Byte 0 before: {oui[0]:02x} = {oui[0]:08b}b",
+        f"         XOR with 0x02: 02 = 00000010b",
+        f"         Byte 0 after : {eui64_bytes[0]:02x} = {eui64_bytes[0]:08b}b",
+        f"         EUI-64       : {_fmt(eui64_bytes)}",
+        "",
+        "Step 4 — Form interface identifier (4 × 2-byte groups):",
+        f"         {interface_id}",
+        "",
+        f"Step 5 — Combine /{net.prefixlen} prefix with interface ID:",
+        f"         {net.network_address}  +  {interface_id}",
+        f"         → {full_addr}",
+    ]
+
+    return {
+        "mac_original": mac.strip(),
+        "mac_normalized": _fmt(mac_bytes),
+        "oui": _fmt(oui),
+        "device_id": _fmt(dev),
+        "eui64_bytes": _fmt(eui64_bytes),
+        "interface_id": interface_id,
+        "address": str(full_addr),
+        "address_expanded": full_addr.exploded,
+        "network": str(net),
+        "steps": steps,
+        "ipaddress_verified": True,
+    }
+
+
+def ipv6_split(cidr: str, new_prefix: int, show_n: int = 10) -> dict:
+    """
+    Split an IPv6 network into subnets of *new_prefix* length.
+
+    Never materialises the full list for large splits — returns the total
+    count and only the first *show_n* CIDRs.
+
+    Returns
+    -------
+    dict: base, new_prefix, total_subnets, shown, subnets (list), note
+    """
+    if isinstance(new_prefix, str):
+        new_prefix = int(str(new_prefix).lstrip("/"))
+
+    net = _parse_network(cidr)
+    if net.version != 6:
+        raise ValueError("ipv6_split requires an IPv6 network.")
+    if new_prefix <= net.prefixlen:
+        raise ValueError(
+            f"New prefix /{new_prefix} must be larger than current /{net.prefixlen}."
+        )
+    if new_prefix > 128:
+        raise ValueError("New prefix must be ≤ 128.")
+
+    extra_bits = new_prefix - net.prefixlen
+    total = 2 ** extra_bits
+    shown = min(show_n, total)
+
+    gen = net.subnets(new_prefix=new_prefix)
+    subnets = [str(next(gen)) for _ in range(shown)]
+
+    note = (
+        f"Showing first {shown:,} of {total:,} total /{new_prefix} subnets."
+        if total > shown
+        else None
+    )
+
+    return {
+        "base": str(net),
+        "new_prefix": new_prefix,
+        "total_subnets": total,
+        "shown": shown,
+        "subnets": subnets,
+        "note": note,
+    }
+
+
+def ipv6_plan(network_cidr: str, num_sites: int, vlans_per_site: int) -> dict:
+    """
+    Create a hierarchical IPv6 addressing plan on nibble (4-bit) boundaries.
+
+    Allocates site and VLAN prefixes so each boundary aligns to a full hex
+    digit.  Host subnets are always /64.  Point-to-point links use /127
+    (RFC 6164).
+
+    Returns
+    -------
+    dict: base, site_prefix, vlan_prefix, host_prefix (64), p2p_prefix (127),
+          num_sites, vlans_per_site, max_sites_at_prefix, max_vlans_at_prefix,
+          sites (list of dicts with vlans inside), p2p_note, ipaddress_verified
+    """
+    net = _parse_network(network_cidr)
+    if net.version != 6:
+        raise ValueError("ipv6_plan requires an IPv6 network.")
+    if num_sites < 1:
+        raise ValueError("num_sites must be ≥ 1.")
+    if vlans_per_site < 1:
+        raise ValueError("vlans_per_site must be ≥ 1.")
+
+    base_pfx = net.prefixlen
+
+    def _nibble_bits(n: int) -> int:
+        """Minimum nibble-aligned bits to hold *n* allocations."""
+        if n <= 1:
+            return 4
+        raw = math.ceil(math.log2(n))
+        return max(4, math.ceil(raw / 4) * 4)
+
+    site_bits = _nibble_bits(num_sites)
+    vlan_bits = _nibble_bits(vlans_per_site)
+    site_prefix = base_pfx + site_bits
+    vlan_prefix = site_prefix + vlan_bits
+
+    if vlan_prefix > 64:
+        raise ValueError(
+            f"Cannot fit {num_sites} sites × {vlans_per_site} VLANs on nibble "
+            f"boundaries within a /{base_pfx} and still use /64 host subnets. "
+            f"Computed VLAN prefix /{vlan_prefix} > 64. Use a larger base network "
+            f"(smaller prefix length)."
+        )
+
+    sites: list[dict] = []
+    site_gen = net.subnets(new_prefix=site_prefix)
+    for s_idx in range(num_sites):
+        site_net = next(site_gen)
+        vlans: list[dict] = []
+        vlan_gen = site_net.subnets(new_prefix=vlan_prefix)
+        for v_idx in range(vlans_per_site):
+            vlan_net = next(vlan_gen)
+            if vlan_prefix < 64:
+                first_host = str(next(vlan_net.subnets(new_prefix=64)))
+            else:
+                first_host = str(vlan_net)
+            vlans.append({
+                "index": v_idx,
+                "network": str(vlan_net),
+                "first_host_64": first_host,
+            })
+        sites.append({
+            "index": s_idx,
+            "network": str(site_net),
+            "vlans": vlans,
+        })
+
+    return {
+        "base": str(net),
+        "site_prefix": site_prefix,
+        "vlan_prefix": vlan_prefix,
+        "host_prefix": 64,
+        "p2p_prefix": 127,
+        "num_sites": num_sites,
+        "vlans_per_site": vlans_per_site,
+        "max_sites_at_prefix": 2 ** site_bits,
+        "max_vlans_at_prefix": 2 ** vlan_bits,
+        "sites": sites,
+        "p2p_note": "Use /127 for point-to-point links per RFC 6164.",
+        "ipaddress_verified": True,
+    }
+
+
+def ipv6_ula() -> dict:
+    """
+    Generate a random Unique Local Address /48 per RFC 4193.
+
+    Uses the ``fd00::/8`` locally-assigned sub-range.
+    Format: ``fdXX:XXXX:XXXX::/48`` (40 random bits for the global ID).
+    """
+    global_id = secrets.randbits(40)
+    # fd = 0xfd occupies bits 127-120; global_id occupies bits 119-80.
+    addr_int = (0xFD << 120) | (global_id << 80)
+    network = ipaddress.IPv6Network(
+        f"{ipaddress.IPv6Address(addr_int)}/48", strict=False
+    )
+
+    gid_hex = format(global_id, "010x")  # 40 bits → 10 hex chars
+    gid_formatted = ":".join(
+        gid_hex[i : i + 2] for i in range(0, 10, 2)
+    )
+
+    return {
+        "network": str(network),
+        "prefix_length": 48,
+        "global_id": gid_formatted,
+        "fd_prefix": "fd00::/8",
+        "address_type": "Unique Local — ULA (RFC 4193)",
+        "note": (
+            "Randomly generated ULA /48 — not globally routable, "
+            "suitable for private/lab use only."
+        ),
+    }
+
+
+def ptr_record(address: str) -> dict:
+    """
+    Return the reverse-DNS PTR name for *address* (IPv4 or IPv6).
+
+    Delegates entirely to ``ipaddress.reverse_pointer`` — always correct.
+
+    Returns
+    -------
+    dict: address, version, ptr, zone (in-addr.arpa | ip6.arpa),
+          ipaddress_verified
+    """
+    try:
+        addr = ipaddress.ip_address(address.strip())
+    except ValueError as exc:
+        raise ValueError(f"Invalid IP address: {address!r} — {exc}") from exc
+
+    return {
+        "address": str(addr),
+        "version": addr.version,
+        "ptr": addr.reverse_pointer,
+        "zone": "in-addr.arpa" if addr.version == 4 else "ip6.arpa",
+        "ipaddress_verified": True,
+    }
+
+
+def explain_ipv6(cidr: str) -> list[str]:
+    """
+    Return a hex-nibble step-by-step IPv6 addressing walkthrough.
+
+    Shows compressed and expanded forms, the prefix boundary in the nibble
+    string, network/last address, address type, and /64 count.
+    """
+    net = _parse_network(cidr)
+    if net.version != 6:
+        return ["Note: explain_ipv6 is for IPv6 networks only."]
+
+    pfx = net.prefixlen
+    net_addr = net.network_address
+    last_addr = net.broadcast_address
+    expanded = net_addr.exploded                      # "2001:0db8:..."
+    bare = expanded.replace(":", "")                  # 32 hex chars
+
+    nibbles_in_pfx = pfx // 4
+    partial = pfx % 4
+
+    lines: list[str] = []
+    sep = "  " + "─" * 68
+
+    lines.append(f"{'':=<4} Explain IPv6: {cidr} {'':=<4}")
+    lines.append("")
+
+    # ── Step 1 — Compressed vs expanded ────────────────────────────────
+    lines.append("Step 1 — Compressed vs. expanded form (RFC 5952)")
+    lines.append(f"  Compressed : {net_addr}/{pfx}")
+    lines.append(f"  Expanded   : {expanded}/{pfx}")
+    lines.append("")
+
+    # ── Step 2 — Prefix boundary in nibble string ───────────────────────
+    lines.append(f"Step 2 — Prefix boundary (/{pfx})")
+    lines.append(f"  Each hex digit = 4 bits; /{pfx} spans {nibbles_in_pfx} complete nibble(s)")
+
+    if partial == 0:
+        net_part  = bare[:nibbles_in_pfx]
+        host_part = bare[nibbles_in_pfx:]
+        ruler_n   = "N" * nibbles_in_pfx + "·" * (32 - nibbles_in_pfx)
+        ruler_h   = "·" * nibbles_in_pfx + "H" * (32 - nibbles_in_pfx)
+        lines.append(f"  Nibbles    : {bare}")
+        lines.append(f"  Network(N) : {ruler_n}")
+        lines.append(f"  Host   (H) : {ruler_h}")
+        lines.append(f"  Network    : {net_part or '(none)'}  ·  host: {host_part or '(all)'}")
+    else:
+        lines.append(
+            f"  Note: /{pfx} falls {partial} bits into nibble {nibbles_in_pfx + 1} "
+            f"(not on a hex-digit boundary)"
+        )
+        lines.append(f"  Nibbles    : {bare}")
+
+    lines.append("")
+
+    # ── Step 3 — Network and last address ──────────────────────────────
+    lines.append("Step 3 — Network address and last address")
+    lines.append(f"  Network : {net_addr}")
+    lines.append(f"  Expanded: {net_addr.exploded}")
+    lines.append(f"  Last    : {last_addr}")
+    lines.append(f"  Expanded: {last_addr.exploded}")
+    lines.append("")
+
+    # ── Step 4 — Address type and size ─────────────────────────────────
+    addr_type = _classify_ipv6_type(net_addr)
+    num64 = 2 ** (64 - pfx) if pfx <= 64 else 0
+    lines.append("Step 4 — Address type and size")
+    lines.append(f"  Address type    : {addr_type}")
+    lines.append(f"  Total addresses : {net.num_addresses:,}")
+    if pfx <= 64:
+        lines.append(f"  /64 subnets     : {num64:,}")
+    else:
+        lines.append(f"  (Prefix /{pfx} is smaller than a /64 — no /64 subnets)")
+
+    return lines
 
 
 # ---------------------------------------------------------------------------
