@@ -128,23 +128,32 @@ def cmd_info(args: argparse.Namespace) -> None:
             ("Total addresses",   f"{info['total_addresses']:,}"),
             ("Block size",        str(info["block_size"])),
             ("Address class",     info["address_class"]),
-            ("Scope",             "Private" if info["is_private"] else "Public"),
+            ("Special range",     info["special_range"]),
             ("Verified",          "\u2713 stdlib" if info["ipaddress_verified"] else "\u2717"),
         ]
+        _print_kv(rows, title=f"Subnet: {args.cidr}")
+        _maybe_explain(args.cidr, args.explain)
     else:
+        try:
+            v6 = core.ipv6_info(args.cidr)
+        except ValueError as exc:
+            _err(str(exc))
         rows = [
-            ("Network address",   info["network_address"]),
-            ("Broadcast address", info["broadcast_address"]),
-            ("Prefix length",     f"/{info['prefix_length']}"),
-            ("First usable host", info["first_usable"]),
-            ("Last usable host",  info["last_usable"]),
-            ("Usable hosts",      f"{info['usable_count']:,}"),
-            ("Total addresses",   f"{info['total_addresses']:,}"),
-            ("Scope",             "Private" if info["is_private"] else "Public"),
+            ("Compressed",        v6["cidr_compressed"]),
+            ("Expanded",          v6["cidr_expanded"]),
+            ("Network address",   v6["network_address"]),
+            ("Last address",      v6["last_address"]),
+            ("Prefix length",     f"/{v6['prefix_length']}"),
+            ("Total addresses",   f"{v6['total_addresses']:,}"),
+            ("/64 subnets",       f"{v6['num_slash64s']:,}" if v6["num_slash64s"] else "< 1 /64"),
+            ("Address type",      v6["address_type"]),
+            ("Scope",             "Private" if v6["is_private"] else "Public"),
+            ("Verified",          "\u2713 stdlib"),
         ]
-
-    _print_kv(rows, title=f"Subnet: {args.cidr}")
-    _maybe_explain(args.cidr, args.explain)
+        _print_kv(rows, title=f"IPv6 Subnet: {args.cidr}")
+        if args.explain:
+            print()
+            _print_lines(core.explain_ipv6(args.cidr))
 
 
 def cmd_vlsm(args: argparse.Namespace) -> None:
@@ -297,6 +306,104 @@ def cmd_quiz(_args: argparse.Namespace) -> None:
 
 
 # ===========================================================================
+# IPv6 subcommand handlers
+# ===========================================================================
+
+
+def cmd_eui64(args: argparse.Namespace) -> None:
+    try:
+        result = core.ipv6_eui64(args.cidr, args.mac)
+    except ValueError as exc:
+        _err(str(exc))
+
+    rows: list[tuple[str, str]] = [
+        ("MAC (original)",   result["mac_original"]),
+        ("MAC (normalized)", result["mac_normalized"]),
+        ("OUI",              result["oui"]),
+        ("Device ID",        result["device_id"]),
+        ("EUI-64 bytes",     result["eui64_bytes"]),
+        ("Interface ID",     result["interface_id"]),
+        ("IPv6 address",     result["address"]),
+        ("Expanded",         result["address_expanded"]),
+        ("Network",          result["network"]),
+    ]
+    _print_kv(rows, title=f"EUI-64: {args.cidr}  MAC {args.mac}")
+    if args.explain:
+        print()
+        _print_lines(result["steps"])
+
+
+def cmd_split6(args: argparse.Namespace) -> None:
+    pfx = int(str(args.prefix).lstrip("/"))
+    show = args.show or 10
+    try:
+        result = core.ipv6_split(args.cidr, pfx, show_n=show)
+    except ValueError as exc:
+        _err(str(exc))
+
+    title = (
+        f"Split6: {result['base']}  \u2192  "
+        f"{result['total_subnets']:,} \u00d7 /{result['new_prefix']}"
+    )
+    print(f"\n{title}")
+    print("  " + "\u2500" * min(len(title), 72))
+    for s in result["subnets"]:
+        print(f"  {s}")
+    if result["note"]:
+        print(f"\n  \u2139  {result['note']}")
+
+
+def cmd_plan6(args: argparse.Namespace) -> None:
+    try:
+        result = core.ipv6_plan(args.cidr, args.sites, args.vlans)
+    except ValueError as exc:
+        _err(str(exc))
+
+    print(f"\nIPv6 Plan: {result['base']}")
+    print(f"  Site prefix : /{result['site_prefix']}  "
+          f"({result['max_sites_at_prefix']} slots, using {result['num_sites']})")
+    print(f"  VLAN prefix : /{result['vlan_prefix']}  "
+          f"({result['max_vlans_at_prefix']} slots, using {result['vlans_per_site']})")
+    print(f"  Host prefix : /64  (standard)")
+    print(f"  P2P prefix  : /127 (RFC 6164)")
+    print()
+    for site in result["sites"]:
+        print(f"  Site {site['index']:>2}  {site['network']}")
+        for vlan in site["vlans"]:
+            print(f"    VLAN {vlan['index']:>3}  {vlan['network']}"
+                  f"  (first /64: {vlan['first_host_64']})")
+    print(f"\n  \u2139  {result['p2p_note']}")
+
+
+def cmd_ula(_args: argparse.Namespace) -> None:
+    result = core.ipv6_ula()
+    rows: list[tuple[str, str]] = [
+        ("ULA network",   result["network"]),
+        ("Prefix length", str(result["prefix_length"])),
+        ("Global ID",     result["global_id"]),
+        ("Base prefix",   result["fd_prefix"]),
+        ("Type",          result["address_type"]),
+        ("Note",          result["note"]),
+    ]
+    _print_kv(rows, title="Random ULA (RFC 4193)")
+
+
+def cmd_ptr(args: argparse.Namespace) -> None:
+    try:
+        result = core.ptr_record(args.address)
+    except ValueError as exc:
+        _err(str(exc))
+
+    rows: list[tuple[str, str]] = [
+        ("Address", result["address"]),
+        ("Version", f"IPv{result['version']}"),
+        ("PTR",     result["ptr"]),
+        ("Zone",    result["zone"]),
+    ]
+    _print_kv(rows, title=f"Reverse DNS: {args.address}")
+
+
+# ===========================================================================
 # Argument parser
 # ===========================================================================
 
@@ -357,6 +464,37 @@ def _build_parser() -> argparse.ArgumentParser:
     # quiz
     sub.add_parser("quiz", help="Interactive subnetting quiz.")
 
+    # eui64
+    p_eui = sub.add_parser("eui64", help="Generate EUI-64 IPv6 address from MAC.")
+    p_eui.add_argument("cidr", help="IPv6 /64 network, e.g. 2001:db8:1:1::/64")
+    p_eui.add_argument("--mac", required=True, metavar="MAC",
+                       help="48-bit MAC, e.g. 00:1A:2B:3C:4D:5E")
+    p_eui.add_argument("--explain", action="store_true",
+                       help="Show EUI-64 derivation steps.")
+
+    # split6
+    p_s6 = sub.add_parser("split6", help="Split an IPv6 network into subnets.")
+    p_s6.add_argument("cidr", help="IPv6 network to split, e.g. 2001:db8:abcd::/48")
+    p_s6.add_argument("--prefix", required=True, metavar="/P",
+                      help="New prefix length, e.g. /64 or 64")
+    p_s6.add_argument("--show", type=int, default=10, metavar="N",
+                      help="Number of subnets to display (default: 10).")
+
+    # plan6
+    p_p6 = sub.add_parser("plan6", help="Hierarchical IPv6 addressing plan.")
+    p_p6.add_argument("cidr", help="Base network, e.g. 2001:db8:abcd::/48")
+    p_p6.add_argument("--sites", type=int, required=True,
+                      help="Number of sites.")
+    p_p6.add_argument("--vlans", type=int, required=True,
+                      help="VLANs per site.")
+
+    # ula
+    sub.add_parser("ula", help="Generate a random ULA /48 (RFC 4193).")
+
+    # ptr
+    p_ptr = sub.add_parser("ptr", help="Show reverse-DNS PTR name for an address.")
+    p_ptr.add_argument("address", help="IPv4 or IPv6 address.")
+
     return p
 
 
@@ -371,6 +509,11 @@ def main() -> None:
         "summarize": cmd_summarize,
         "check":     cmd_check,
         "quiz":      cmd_quiz,
+        "eui64":     cmd_eui64,
+        "split6":    cmd_split6,
+        "plan6":     cmd_plan6,
+        "ula":       cmd_ula,
+        "ptr":       cmd_ptr,
     }
     dispatch[args.command](args)
 

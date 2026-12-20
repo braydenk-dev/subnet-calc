@@ -19,7 +19,14 @@ from subnet_core import (
     check_networks,
     check_quiz_answer,
     explain_info,
+    explain_ipv6,
     generate_quiz_question,
+    ipv6_eui64,
+    ipv6_info,
+    ipv6_plan,
+    ipv6_split,
+    ipv6_ula,
+    ptr_record,
     split_network,
     subnet_info,
     summarize_networks,
@@ -36,7 +43,7 @@ st.set_page_config(
 st.title("🌐 Subnet Tool")
 st.caption("CCNA-ready subnetting — CLI + Web  ·  all maths in `subnet_core.py`")
 
-TABS = ["Info", "VLSM", "Split", "Summarize", "Check Overlap", "Quiz"]
+TABS = ["Info", "VLSM", "Split", "Summarize", "Check Overlap", "Quiz", "IPv6"]
 tabs = st.tabs(TABS)
 
 
@@ -351,3 +358,201 @@ with tabs[5]:
     correct, total = st.session_state.quiz_score
     pct = int(correct / total * 100) if total else 0
     st.metric("Score", f"{correct} / {total}", delta=f"{pct}%" if total else None)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Tab 7 — IPv6
+# ══════════════════════════════════════════════════════════════════════════════
+with tabs[6]:
+    st.subheader("IPv6 Tools")
+    st.caption("All maths in `subnet_core.py` — no math here.")
+
+    v6_section = st.radio(
+        "Tool",
+        ["Info", "EUI-64", "Split", "Plan", "ULA", "PTR"],
+        horizontal=True,
+        key="v6_section",
+    )
+
+    # ── Info ──────────────────────────────────────────────────────────────────
+    if v6_section == "Info":
+        st.markdown("#### IPv6 Subnet Info")
+        v6_cidr = st.text_input(
+            "CIDR block",
+            value="2001:db8:abcd:12::/64",
+            key="v6_info_cidr",
+        )
+        v6_explain = st.checkbox("Show hex-nibble walkthrough", key="v6_info_explain")
+
+        if st.button("Calculate", key="v6_info_btn", use_container_width=True):
+            v6_cidr = v6_cidr.strip()
+            if not v6_cidr:
+                st.warning("Enter a CIDR block.")
+            else:
+                try:
+                    r = ipv6_info(v6_cidr)
+                    st.success(f"`{r['cidr_compressed']}`")
+                    c1, c2 = st.columns(2)
+                    with c1:
+                        _field("Compressed",   r["cidr_compressed"])
+                        _field("Network",       r["network_address"])
+                        _field("Last address",  r["last_address"])
+                        _field("Prefix length", f"/{r['prefix_length']}")
+                    with c2:
+                        _field("Address type",  r["address_type"])
+                        _field("/64 subnets",   f"{r['num_slash64s']:,}" if r["num_slash64s"] else "< 1")
+                        _field("Total addrs",   f"{r['total_addresses']:,}")
+                        _field("Scope",         "Private" if r["is_private"] else "Public")
+                    st.caption(f"Expanded: `{r['cidr_expanded']}`")
+                    if v6_explain:
+                        with st.expander("Hex-nibble walkthrough", expanded=False):
+                            st.code("\n".join(explain_ipv6(v6_cidr)), language=None)
+                except ValueError as exc:
+                    st.error(str(exc))
+
+    # ── EUI-64 ────────────────────────────────────────────────────────────────
+    elif v6_section == "EUI-64":
+        st.markdown("#### EUI-64 Interface Address")
+        st.caption("Derives a /64 host address from a 48-bit MAC per RFC 4291.")
+        eui_cidr = st.text_input(
+            "IPv6 /64 network",
+            value="2001:db8:1:1::/64",
+            key="eui_cidr",
+        )
+        eui_mac = st.text_input(
+            "MAC address",
+            value="00:1A:2B:3C:4D:5E",
+            placeholder="XX:XX:XX:XX:XX:XX",
+            key="eui_mac",
+        )
+        eui_explain = st.checkbox("Show derivation steps", key="eui_explain")
+
+        if st.button("Generate", key="eui_btn", use_container_width=True):
+            try:
+                r = ipv6_eui64(eui_cidr.strip(), eui_mac.strip())
+                st.success(f"**IPv6 address:** `{r['address']}`")
+                c1, c2 = st.columns(2)
+                with c1:
+                    _field("MAC (normalized)", r["mac_normalized"])
+                    _field("OUI",              r["oui"])
+                    _field("Device ID",        r["device_id"])
+                    _field("EUI-64 bytes",     r["eui64_bytes"])
+                with c2:
+                    _field("Interface ID",  r["interface_id"])
+                    _field("IPv6 address",  r["address"])
+                    _field("Expanded",      r["address_expanded"])
+                    _field("Network",       r["network"])
+                if eui_explain:
+                    with st.expander("Derivation steps", expanded=True):
+                        st.code("\n".join(r["steps"]), language=None)
+            except ValueError as exc:
+                st.error(str(exc))
+
+    # ── Split ─────────────────────────────────────────────────────────────────
+    elif v6_section == "Split":
+        st.markdown("#### IPv6 Network Split")
+        st.caption("Shows total subnet count and the first N — never lists millions.")
+        sp_cidr = st.text_input(
+            "IPv6 network",
+            value="2001:db8:abcd::/48",
+            key="sp6_cidr",
+        )
+        sp_pfx = st.number_input(
+            "New prefix length", min_value=1, max_value=128, value=64, step=1,
+            key="sp6_pfx",
+        )
+        sp_show = st.number_input(
+            "Subnets to display", min_value=1, max_value=100, value=10, step=1,
+            key="sp6_show",
+        )
+
+        if st.button("Split", key="sp6_btn", use_container_width=True):
+            try:
+                r = ipv6_split(sp_cidr.strip(), int(sp_pfx), show_n=int(sp_show))
+                st.success(
+                    f"**{r['total_subnets']:,}** total `/{r['new_prefix']}` subnets "
+                    f"in `{r['base']}` — showing first {r['shown']:,}"
+                )
+                st.dataframe(
+                    [{"#": i + 1, "Subnet": s} for i, s in enumerate(r["subnets"])],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+                if r["note"]:
+                    st.info(r["note"])
+            except ValueError as exc:
+                st.error(str(exc))
+
+    # ── Plan ──────────────────────────────────────────────────────────────────
+    elif v6_section == "Plan":
+        st.markdown("#### Hierarchical IPv6 Addressing Plan")
+        st.caption(
+            "Allocates on nibble (4-bit / hex-digit) boundaries. "
+            "Host subnets are /64. P2P links use /127 (RFC 6164)."
+        )
+        pl_cidr  = st.text_input("Base network", value="2001:db8:abcd::/48", key="pl_cidr")
+        pl_sites = st.number_input("Sites", min_value=1, max_value=256, value=4,  step=1, key="pl_sites")
+        pl_vlans = st.number_input("VLANs per site", min_value=1, max_value=256, value=20, step=1, key="pl_vlans")
+
+        if st.button("Plan", key="pl_btn", use_container_width=True):
+            try:
+                r = ipv6_plan(pl_cidr.strip(), int(pl_sites), int(pl_vlans))
+                st.success(
+                    f"Site `/{r['site_prefix']}` · VLAN `/{r['vlan_prefix']}` · "
+                    f"Host `/64` · P2P `/127`"
+                )
+                m1, m2, m3 = st.columns(3)
+                m1.metric("Site slots", r["max_sites_at_prefix"])
+                m2.metric("VLAN slots/site", r["max_vlans_at_prefix"])
+                m3.metric("Host prefix", "/64")
+                st.caption(r["p2p_note"])
+
+                for site in r["sites"]:
+                    with st.expander(f"Site {site['index']} — `{site['network']}`"):
+                        rows = [
+                            {
+                                "VLAN": v["index"],
+                                "Network":        v["network"],
+                                "First host /64": v["first_host_64"],
+                            }
+                            for v in site["vlans"]
+                        ]
+                        st.dataframe(rows, use_container_width=True, hide_index=True)
+            except ValueError as exc:
+                st.error(str(exc))
+
+    # ── ULA ───────────────────────────────────────────────────────────────────
+    elif v6_section == "ULA":
+        st.markdown("#### Random ULA /48 (RFC 4193)")
+        st.caption(
+            "Generates a Unique Local Address using `fd00::/8` and 40 random bits "
+            "for the global ID. Not globally routable."
+        )
+        if st.button("Generate ULA", key="ula_btn", use_container_width=True):
+            r = ipv6_ula()
+            st.success(f"**{r['network']}**")
+            _field("Network",    r["network"])
+            _field("Global ID",  r["global_id"])
+            _field("Type",       r["address_type"])
+            st.info(r["note"])
+
+    # ── PTR ───────────────────────────────────────────────────────────────────
+    elif v6_section == "PTR":
+        st.markdown("#### Reverse DNS PTR Record")
+        st.caption("Works for IPv4 (in-addr.arpa) and IPv6 (ip6.arpa).")
+        ptr_addr = st.text_input(
+            "IP address",
+            value="2001:db8::1",
+            placeholder="e.g. 192.0.2.1 or 2001:db8::1",
+            key="ptr_addr",
+        )
+        if st.button("Lookup", key="ptr_btn", use_container_width=True):
+            try:
+                r = ptr_record(ptr_addr.strip())
+                st.success(f"`{r['ptr']}`")
+                _field("Address", r["address"])
+                _field("Version", f"IPv{r['version']}")
+                _field("PTR",     r["ptr"])
+                _field("Zone",    r["zone"])
+            except ValueError as exc:
+                st.error(str(exc))
