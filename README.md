@@ -7,7 +7,7 @@ imported directly by any future API layer without modification.
 ## Install
 
 ```bash
-git clone https://github.com/BaydenK-CPU/subnet-calc.git
+git clone https://github.com/braydenk-dev/subnet-calc.git
 cd subnet-calc
 python3 -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
