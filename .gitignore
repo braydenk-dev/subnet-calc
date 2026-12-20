@@ -34,3 +34,8 @@ htmlcov/
 *.swp
 *.swo
 *~
+
+# Agent tooling — never commit
+.afk/
+.claude/
+.agents/
